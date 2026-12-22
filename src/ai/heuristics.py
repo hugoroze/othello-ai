@@ -1,6 +1,10 @@
-from src.engine.board_bitboard import FULL, DIRECTIONS
+"""Antisymmetric board evaluations shared by Minimax and Negamax."""
 
-# cf Thomas Eberhart video
+from src.engine.board_bitboard import DIRECTIONS, FULL, BoardBitboard
+
+MODES = ("absolute", "positional", "mobility", "mixed")
+
+# Original positional weights inspired by Thomas Eberhart.
 STABILITY = [
     [20, -10, 4, 3, 3, 4, -10, 20],
     [-10, -20, -2, -2, -2, -2, -20, -10],
@@ -11,90 +15,55 @@ STABILITY = [
     [-10, -20, -2, -2, -2, -2, -20, -10],
     [20, -10, 4, 3, 3, 4, -10, 20],
 ]
+# Group equal weights so positional scoring needs only a few bit counts.
+_VALUES = [v for row in STABILITY for v in row]
+_MASKS = {
+    v: sum(1 << i for i, weight in enumerate(_VALUES) if weight == v) for v in set(_VALUES) if v
+}
 
 
-def _popcount(x: int) -> int:
-    return x.bit_count()
+def _difference(own: int, other: int) -> float:
+    return 100 * (own - other) / (own + other) if own + other else 0.0
 
 
-def _positional(board, color: int) -> int:
-    w, b = board.white, board.black
-    score = 0
-    for idx in range(64):
-        bit = 1 << idx
-        if not ((w | b) & bit):
-            continue
-        r, c = divmod(idx, 8)
-        v = STABILITY[r][c]
-        if (color == 1 and (w & bit)) or (color == 2 and (b & bit)):
-            score += v
-        else:
-            score -= v
-    return score
+def _weights(mode: str, empties: int) -> tuple[float, float, float, float]:
+    """Coefficients for discs, position, mobility and frontier exposure."""
+    if mode == "absolute":
+        return 1, 0, 0, 0
+    if mode == "positional":
+        return 0.2, 1, 0, 0
+    if mode == "mobility":
+        return 0.2, 0.3, 1, 0.3
+    if mode != "mixed":
+        raise ValueError(f"Unknown heuristic {mode}")
+    if empties > 45:
+        return 0, 2, 0.5, 0.5
+    if empties > 14:
+        return 0.1, 1.5, 1, 0.2
+    return 3, 0.5, 0, 0
 
 
-def _disc_diff(board, color: int) -> float:
-    player = _popcount(board.white if color == 1 else board.black)
-    opp = _popcount(board.black if color == 1 else board.white)
-    tot = player + opp
-    if tot == 0:
-        return 0.0
-    return 100.0 * (player - opp) / tot
-
-
-def _mobility(board, color: int) -> float:
-    player = len(board.legal_moves(color))
-    opp = len(board.legal_moves(3 - color))
-    tot = player + opp
-    if tot == 0:
-        return 0.0
-    return 100.0 * (player - opp) / tot
-
-
-def _frontier(board, color: int) -> float:
-    """
-    Penalizes adjacent discs to at least 1 empty cell
-    """
-    empty = ~(board.white | board.black) & FULL
-    neighbors = 0
-    for d in DIRECTIONS:
-        neighbors |= d(empty)
-    player = _popcount((board.white if color == 1 else board.black) & neighbors)
-    opp = _popcount((board.black if color == 1 else board.white) & neighbors)
-    tot = player + opp
-    if tot == 0:
-        return 0.0
-    return -100.0 * (player - opp) / tot
-
-
-def evaluate(board, color: int, mode: str = "mixed", weights=None) -> float:
-    """
-    Evaluates current board position for a given color and strategy :
-    - absolute : score based on the disc nb difference
-    - positional : based on static positional weights of the board
-    - mobility : prioritizing available moves and reducing opp's mobility
-    - mixed : dynamic strategy depending on the game state
-    """
-    empties = 64 - _popcount(board.white | board.black)
-
+def evaluate(board: BoardBitboard, color: int, mode: str = "mixed", weights=None) -> float:
+    own, other = board.sides(color)
+    empty = FULL ^ (own | other)
     if weights is None:
-        if mode == "absolute":
-            weights = {"disc": 1.0, "pos": 0.0, "mob": 0.0, "front": 0.0}
-        elif mode == "positional":
-            weights = {"disc": 0.2, "pos": 1.0, "mob": 0.0, "front": 0.0}
-        elif mode == "mobility":
-            weights = {"disc": 0.2, "pos": 0.3, "mob": 1.0, "front": 0.3}
-        else:  # mixed
-            if empties > 45:
-                weights = {"disc": 0.0, "pos": 2.0, "mob": 0.5, "front": 0.5}
-            elif empties > 14:
-                weights = {"disc": 0.1, "pos": 1.5, "mob": 1.0, "front": 0.2}
-            else:
-                weights = {"disc": 3.0, "pos": 0.5, "mob": 0.0, "front": 0.0}
+        disc, pos, mob, front = _weights(mode, empty.bit_count())
+    else:
+        disc, pos, mob, front = (weights[k] for k in ("disc", "pos", "mob", "front"))
 
-    return (
-        weights["disc"] * _disc_diff(board, color)
-        + weights["pos"] * _positional(board, color)
-        + weights["mob"] * _mobility(board, color)
-        + weights["front"] * _frontier(board, color)
-    )
+    score = disc * _difference(own.bit_count(), other.bit_count())
+    if pos:
+        score += pos * sum(
+            weight * ((own & mask).bit_count() - (other & mask).bit_count())
+            for weight, mask in _MASKS.items()
+        )
+    if mob:
+        score += mob * _difference(
+            board.legal_mask(color).bit_count(), board.legal_mask(3 - color).bit_count()
+        )
+    if front:
+        neighbors = 0
+        for shift in DIRECTIONS:
+            neighbors |= shift(empty)
+        score -= front * _difference((own & neighbors).bit_count(), (other & neighbors).bit_count())
+    return score

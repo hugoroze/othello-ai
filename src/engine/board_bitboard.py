@@ -1,123 +1,113 @@
-# Masks
-EMPTY = 0x0000000000000000
-FULL = 0xFFFFFFFFFFFFFFFF
-LEFT = 0x0101010101010101  # leftmost column -> bits 0,8,16,...,56
-RIGHT = 0x8080808080808080  # rightmost column -> bits 7...63
+"""One 64-bit mask per side, with A1 at bit 0 and H8 at bit 63."""
 
-# Shifts
-shift_n = lambda b: (b >> 8) & FULL
-shift_s = lambda b: (b << 8) & FULL
-shift_e = lambda b: ((b & ~RIGHT) << 1) & FULL
-shift_w = lambda b: ((b & ~LEFT) >> 1) & FULL
-shift_ne = lambda b: shift_n(shift_e(b))
-shift_nw = lambda b: shift_n(shift_w(b))
-shift_se = lambda b: shift_s(shift_e(b))
-shift_sw = lambda b: shift_s(shift_w(b))
+from dataclasses import dataclass
 
-DIRECTIONS = [
-    shift_n,
-    shift_s,
-    shift_e,
-    shift_w,
-    shift_ne,
-    shift_nw,
-    shift_se,
-    shift_sw,
-]
+from src.engine import WHITE, Move, validate_color
+
+FULL = (1 << 64) - 1
+LEFT = 0x0101010101010101
+RIGHT = LEFT << 7
 
 
+def shift_n(bits: int) -> int:
+    return bits >> 8
+
+
+def shift_s(bits: int) -> int:
+    return (bits << 8) & FULL
+
+
+def shift_e(bits: int) -> int:
+    return (bits & ~RIGHT) << 1
+
+
+def shift_w(bits: int) -> int:
+    return (bits & ~LEFT) >> 1
+
+
+def shift_ne(bits: int) -> int:
+    return (bits & ~RIGHT) >> 7
+
+
+def shift_nw(bits: int) -> int:
+    return (bits & ~LEFT) >> 9
+
+
+def shift_se(bits: int) -> int:
+    return ((bits & ~RIGHT) << 9) & FULL
+
+
+def shift_sw(bits: int) -> int:
+    return ((bits & ~LEFT) << 7) & FULL
+
+
+DIRECTIONS = (shift_n, shift_s, shift_e, shift_w, shift_ne, shift_nw, shift_se, shift_sw)
+
+
+def squares(bits: int) -> list[Move]:
+    """Visit set bits in row-major order for deterministic tie breaking."""
+    moves = []
+    while bits:
+        moves.append(divmod((bits & -bits).bit_length() - 1, 8))
+        bits &= bits - 1
+    return moves
+
+
+@dataclass(slots=True)
 class BoardBitboard:
-    def __init__(self):
-        self.white = 0
-        self.black = 0
-        self._start_position()
+    white: int = (1 << 27) | (1 << 36)
+    black: int = (1 << 28) | (1 << 35)
 
-    def _start_position(self):
-        self.white |= 1 << (3 * 8 + 3)
-        self.white |= 1 << (4 * 8 + 4)
-        self.black |= 1 << (3 * 8 + 4)
-        self.black |= 1 << (4 * 8 + 3)
+    def sides(self, color: int) -> tuple[int, int]:
+        validate_color(color)
+        return (self.white, self.black) if color == WHITE else (self.black, self.white)
 
-    def _player_bb(self, color: int) -> int:
-        return self.white if color == 1 else self.black
+    def legal_mask(self, color: int) -> int:
+        """Extend lines of opponents from friendly discs to the first empty square.
 
-    def _opponent_bb(self, color: int) -> int:
-        return self.black if color == 1 else self.white
-
-    def legal_moves(self, color: int) -> list[tuple[int, int]]:
+        Inspired by Cameron Browne's Line Cap Moves in Bitboard Methods for Games (2014).
         """
-        Returns the list of legal moves for a given color
-        Inspired by the Line Cap Moves algorithm by Cameron Browne, "Bitboard Methods for Games", ICGA Journal, June 2014.
-        """
-        P = self._player_bb(color)
-        O = self._opponent_bb(color)
-        empty = ~(P | O) & FULL
-        moves_bb = 0
-
-        for d in DIRECTIONS:
-            candidates = O & d(P)
-            while candidates:
-                moves_bb |= empty & d(candidates)
-                candidates = O & d(candidates)
-
-        # convert bb to list of moves (r,c) extracting each lsb
-        moves = []
-        while moves_bb:
-            lsb = moves_bb & -moves_bb
-            idx = lsb.bit_length() - 1
-            moves.append(divmod(idx, 8))
-            moves_bb &= moves_bb - 1
-
+        own, other = self.sides(color)
+        empty = FULL ^ (own | other)
+        moves = 0
+        for shift in DIRECTIONS:
+            run = other & shift(own)
+            while run:
+                following = shift(run)
+                moves |= empty & following
+                run = other & following
         return moves
 
-    def apply_move(self, move: tuple[int, int], color: int) -> list[tuple[int, int]]:
-        """
-        Play a move (r,c) for a given color and returns all flipped pieces pos
-        """
-        r, c = move
-        P = self._player_bb(color)
-        O = self._opponent_bb(color)
-        flips_bb = 0
-        bit = 1 << (r * 8 + c)
+    def legal_moves(self, color: int) -> list[Move]:
+        return squares(self.legal_mask(color))
 
-        for d in DIRECTIONS:
-            candidate = d(bit)
-            mask = 0
-            # stack successive opponents
-            while candidate & O:
-                mask |= candidate
-                candidate = d(candidate)
-            # valid if the line finish on the player color
-            if candidate & P:
-                flips_bb |= mask
+    def apply_move(self, move: Move, color: int) -> list[Move]:
+        """Validate before mutation, then return every flipped square."""
+        own, other = self.sides(color)
+        row, col = move
+        if not (0 <= row < 8 and 0 <= col < 8):
+            raise ValueError(f"Out of bounds: {move}")
+        bit = 1 << (row * 8 + col)
+        if bit & (own | other):
+            raise ValueError(f"Occupied square: {move}")
 
-        # update bitboards
-        if color == 1:
-            self.white |= bit | flips_bb
-            self.black &= ~flips_bb
-        else:
-            self.black |= bit | flips_bb
-            self.white &= ~flips_bb
+        flips = 0
+        for shift in DIRECTIONS:
+            cursor = shift(bit)
+            line = 0
+            while cursor & other:
+                line |= cursor
+                cursor = shift(cursor)
+            if cursor & own:
+                flips |= line
+        if not flips:
+            raise ValueError(f"No capture at {move}")
+        own |= bit | flips
+        other &= ~flips
+        self.white, self.black = (own, other) if color == WHITE else (other, own)
+        return squares(flips)
 
-        # convert bb to list of flips (r,c) extracting each lsb
-        flips = []
-        while flips_bb:
-            lsb = flips_bb & -flips_bb
-            idx = lsb.bit_length() - 1
-            flips.append(divmod(idx, 8))
-            flips_bb &= flips_bb - 1
-
-        return flips
-
-
-if __name__ == "__main__":
-    print(bin(LEFT))
-    print(bin(RIGHT))
-    print(bin(FULL))
-
-    b = BoardBitboard()
-    print(b.legal_moves(1))
-    print(b.legal_moves(2))
-    print(b.apply_move((2, 3), 2))
-    print(bin(b.white))
-    print(bin(b.black))
+    def after(self, move: Move, color: int) -> "BoardBitboard":
+        child = BoardBitboard(self.white, self.black)
+        child.apply_move(move, color)
+        return child

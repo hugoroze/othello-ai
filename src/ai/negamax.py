@@ -1,169 +1,12 @@
-# import math, time
-# from dataclasses import dataclass
-# from src.engine.board_bitboard import BoardBitboard
-# from src.ai.heuristics import evaluate
+"""Negamax evaluates every position for the player about to move."""
 
+import math
+import time
+from threading import Event
 
-# @dataclass
-# class SearchInfo:
-#     nodes: int = 0
-#     ms: int = 0
-#     score: float = 0.0
-#     depth: int = 0
-#     algo: str = ""
-
-
-# def _clone_and_play(
-#     board: BoardBitboard, move: tuple[int, int], color: int
-# ) -> BoardBitboard:
-#     """
-#     Clone board & apply move
-#     """
-#     nb = BoardBitboard.__new__(BoardBitboard)
-#     nb.white, nb.black = board.white, board.black
-#     nb.apply_move(move, color)
-#     return nb
-
-
-# def _negamax(
-#     board: BoardBitboard,
-#     color: int,
-#     root_color: int,
-#     depth: int,
-#     alpha: float,
-#     beta: float,
-#     info: SearchInfo,
-#     do_ab: bool,
-# ) -> float:
-#     legal = board.legal_moves(color)
-
-#     # end game
-#     if depth == 0 or (not legal and not board.legal_moves(3 - color)):
-#         return evaluate(board, root_color)
-
-#     # pass move
-#     if not legal:
-#         return -_negamax(
-#             board, 3 - color, root_color, depth, -beta, -alpha, info, do_ab
-#         )
-
-#     value = -math.inf
-#     for move in legal:
-#         child = _clone_and_play(board, move, color)
-#         info.nodes += 1
-#         score = -_negamax(
-#             child, 3 - color, root_color, depth - 1, -beta, -alpha, info, do_ab
-#         )
-#         if score > value:
-#             value = score
-#         if do_ab:
-#             if value > alpha:
-#                 alpha = value
-#             if alpha >= beta:
-#                 break
-#     return value
-
-
-# def choose_move_negamax(
-#     board: BoardBitboard,
-#     color: int,
-#     depth: int = 4,
-#     use_ab: bool = True,
-# ) -> tuple[tuple[int, int] | None, SearchInfo]:
-
-#     t0 = time.perf_counter()
-#     info = SearchInfo(depth=depth, algo=f"negamax{'-ab' if use_ab else ''}")
-
-#     legal = board.legal_moves(color)
-#     if not legal:
-#         info.ms = int((time.perf_counter() - t0) * 1000)
-#         return None, info
-
-#     best, best_score = None, -math.inf
-#     alpha, beta = -math.inf, math.inf
-
-#     for move in legal:
-#         child = _clone_and_play(board, move, color)
-#         info.nodes += 1
-#         score = -_negamax(
-#             child, 3 - color, color, depth - 1, -beta, -alpha, info, use_ab
-#         )
-#         if score > best_score:
-#             best_score, best = score, move
-#         if use_ab and score > alpha:
-#             alpha = score
-
-#     info.ms = int((time.perf_counter() - t0) * 1000)
-#     info.score = best_score
-#     return best, info
-
-
-
-import math, time
-from dataclasses import dataclass
-from src.engine.board_bitboard import BoardBitboard
-from src.ai.heuristics import evaluate
-
-
-@dataclass
-class SearchInfo:
-    nodes: int = 0
-    ms: int = 0
-    score: float = 0.0
-    depth: int = 0
-    algo: str = ""
-
-
-def _clone_and_play(
-    board: BoardBitboard, move: tuple[int, int], color: int
-) -> BoardBitboard:
-    """
-    Clone board & apply move
-    """
-    nb = BoardBitboard.__new__(BoardBitboard)
-    nb.white, nb.black = board.white, board.black
-    nb.apply_move(move, color)
-    return nb
-
-
-def _negamax(
-    board: BoardBitboard,
-    color: int,
-    root_color: int,
-    depth: int,
-    alpha: float,
-    beta: float,
-    info: SearchInfo,
-    do_ab: bool,
-    eval_mode: str = "mixed",
-) -> float:
-    legal = board.legal_moves(color)
-
-    # end game
-    if depth == 0 or (not legal and not board.legal_moves(3 - color)):
-        return evaluate(board, root_color, mode=eval_mode)
-
-    # pass move
-    if not legal:
-        return -_negamax(
-            board, 3 - color, root_color, depth, -beta, -alpha, info, do_ab, eval_mode
-        )
-
-    value = -math.inf
-    for move in legal:
-        child = _clone_and_play(board, move, color)
-        info.nodes += 1
-        score = -_negamax(
-            child, 3 - color, root_color, depth - 1, -beta, -alpha, info, do_ab, eval_mode
-        )
-        if score > value:
-            value = score
-        if do_ab:
-            if value > alpha:
-                alpha = value
-            if alpha >= beta:
-                break
-    return value
+from src.ai.search import Search, SearchInfo
+from src.engine import Move
+from src.engine.board_bitboard import BoardBitboard, squares
 
 
 def choose_move_negamax(
@@ -172,30 +15,35 @@ def choose_move_negamax(
     depth: int = 4,
     use_ab: bool = True,
     eval_mode: str = "mixed",
-) -> tuple[tuple[int, int] | None, SearchInfo]:
+    *,
+    cancel: Event | None = None,
+) -> tuple[Move | None, SearchInfo]:
+    """Negate both the score and the search window when the turn changes."""
+    start = time.perf_counter()
+    search = Search("negamax", depth, use_ab, eval_mode, cancel)
 
-    t0 = time.perf_counter()
-    info = SearchInfo(depth=depth, algo=f"negamax{'-ab' if use_ab else ''}")
+    def visit(position, turn, remaining, alpha, beta):
+        moves = position.legal_mask(turn)
+        leaf = search.leaf(position, turn, turn, remaining, moves)
+        if leaf is not None:
+            return leaf, None
+        if not moves:
+            score, _ = visit(position, 3 - turn, remaining, -beta, -alpha)
+            return -score, None
 
-    legal = board.legal_moves(color)
-    if not legal:
-        info.ms = int((time.perf_counter() - t0) * 1000)
-        return None, info
+        value, best = -math.inf, None
+        for move in squares(moves):
+            search.info.nodes += 1
+            child = position.after(move, turn)
+            score, _ = visit(child, 3 - turn, remaining - 1, -beta, -alpha)
+            if -score > value:
+                value, best = -score, move
+            if use_ab:
+                alpha = max(alpha, value)
+                if alpha >= beta:
+                    break
+        return value, best
 
-    best, best_score = None, -math.inf
-    alpha, beta = -math.inf, math.inf
-
-    for move in legal:
-        child = _clone_and_play(board, move, color)
-        info.nodes += 1
-        score = -_negamax(
-            child, 3 - color, color, depth - 1, -beta, -alpha, info, use_ab, eval_mode
-        )
-        if score > best_score:
-            best_score, best = score, move
-        if use_ab and score > alpha:
-            alpha = score
-
-    info.ms = int((time.perf_counter() - t0) * 1000)
-    info.score = best_score
-    return best, info
+    search.info.score, move = visit(board, color, depth, -math.inf, math.inf)
+    search.info.ms = round(1000 * (time.perf_counter() - start))
+    return move, search.info

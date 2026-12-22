@@ -1,3 +1,8 @@
+"""Independent, square-by-square reference implementation."""
+
+from src.engine import validate_color
+
+
 class BoardArray:
     DIRECTIONS = [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)]
 
@@ -16,6 +21,7 @@ class BoardArray:
         """
         Returns the list of legal moves for a given color
         """
+        validate_color(color)
         opp = 3 - color
         moves = []
 
@@ -40,13 +46,12 @@ class BoardArray:
         """
         Play a move (r,c) for a given color and returns all flipped pieces pos
         """
-        if move not in self.legal_moves(color):
-            raise ValueError(f"Illegal move : {move} for color {color}")
-
-        flips = []
+        validate_color(color)
         row, col = move
+        if not self._on_board(row, col) or self.board[row][col]:
+            raise ValueError(f"Illegal move {move}")
+        flips = []
         opp = 3 - color
-        self.board[row][col] = color
 
         for dr, dc in self.DIRECTIONS:
             r, c = row + dr, col + dc
@@ -58,20 +63,11 @@ class BoardArray:
                 c += dc
 
             if line and self._on_board(r, c) and self.board[r][c] == color:
-                for r, c in line:
-                    self.board[r][c] = color
                 flips.extend(line)
 
+        if not flips:
+            raise ValueError(f"Illegal move {move}")
+        self.board[row][col] = color
+        for r, c in flips:
+            self.board[r][c] = color
         return flips
-
-
-if __name__ == "__main__":
-    b = BoardArray()
-    for row in b.board:
-        print(row)
-    print(b.legal_moves(1))
-    print(b.legal_moves(2))
-    flips = b.apply_move((2, 3), 2)
-    print(flips, b.board[3][3])
-    for row in b.board:
-        print(row)
